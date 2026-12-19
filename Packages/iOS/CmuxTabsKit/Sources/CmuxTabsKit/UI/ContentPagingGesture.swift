@@ -148,7 +148,7 @@ final class ContentPager: NSObject, UIGestureRecognizerDelegate {
     /// drag; where it can scroll, the swipe fails at once (`gestureRecognizerShouldBegin`) and the
     /// scroll view has it.
     func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
-        guard recognizer === pan, let scroll = other.view as? UIScrollView, other === scroll.panGestureRecognizer else { return false }
+        guard recognizer === pan, let scroll = Self.scrollView(panning: other) else { return false }
         return Self.isAncestor(scroll, of: touchedView, below: pan.view) && Self.scrollsSideways(scroll)
     }
 
@@ -158,12 +158,31 @@ final class ContentPager: NSObject, UIGestureRecognizerDelegate {
     /// view's own pan (judged by where it can scroll, above) nor SwiftUI's gesture recognizers
     /// (a `simultaneousGesture` drag never fails while the finger is down).
     func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldRequireFailureOf other: UIGestureRecognizer) -> Bool {
-        guard recognizer === pan, other !== pan, other is UIPanGestureRecognizer, other.isEnabled, let view = other.view else { return false }
-        if let scroll = view as? UIScrollView, scroll.panGestureRecognizer === other { return false }
+        guard recognizer === pan, other !== pan, let otherPan = other as? UIPanGestureRecognizer, other.isEnabled,
+              let view = other.view else { return false }
+        let scrollOwner = Self.scrollView(panning: other)
+        StripProbe.diag("ask \(String(reflecting: type(of: other))) name=\(other.name ?? "-") on \(type(of: view)) min=\(otherPan.minimumNumberOfTouches) delegate=\(other.delegate.map { String(describing: type(of: $0)) } ?? "-") scroll=\(scrollOwner.map { "\(type(of: $0)) size=\(Int($0.contentSize.width))x\(Int($0.contentSize.height)) bounds=\(Int($0.bounds.width))x\(Int($0.bounds.height))" } ?? "-")")
+        guard !Self.cannotTake(otherPan, fingers: pan.maximumNumberOfTouches) else { return false }
+        if scrollOwner != nil { return false }
         guard !String(reflecting: type(of: other)).hasPrefix("SwiftUI.") else { return false }
-        let waits = Self.isAncestor(view, of: touchedView, below: pan.view)
-        if waits { StripProbe.diag("waitsFor \(String(reflecting: type(of: other))) name=\(other.name ?? "-") on \(type(of: view)) state=\(other.state.rawValue)") }
-        return waits
+        return Self.isAncestor(view, of: touchedView, below: pan.view)
+    }
+
+    /// A pan that needs more fingers than a page swipe has (a text view's two-finger selection
+    /// pan) never takes the swipe's drag, and it stays undecided until the finger lifts: the page
+    /// swipe waiting for it started only then, and a swipe on a terminal's composer never moved the
+    /// page (T122).
+    static func cannotTake(_ other: UIPanGestureRecognizer, fingers: Int) -> Bool {
+        other.minimumNumberOfTouches > fingers
+    }
+
+    /// The scroll view whose own pan `recognizer` is, wherever UIKit or SwiftUI attached it: on the
+    /// scroll view, or on a view around it (a SwiftUI scroll view's pan sits on its hosting view).
+    /// The scroll view is its pan's delegate.
+    static func scrollView(panning recognizer: UIGestureRecognizer) -> UIScrollView? {
+        if let scroll = recognizer.view as? UIScrollView, scroll.panGestureRecognizer === recognizer { return scroll }
+        if let scroll = recognizer.delegate as? UIScrollView, scroll.panGestureRecognizer === recognizer { return scroll }
+        return nil
     }
 
     // MARK: Moves
@@ -171,7 +190,7 @@ final class ContentPager: NSObject, UIGestureRecognizerDelegate {
     @objc private func panned(_ recognizer: UIPanGestureRecognizer) {
         guard let anchor else { return }
         let translation = recognizer.translation(in: anchor).x
-        if recognizer.state != .changed { StripProbe.diag("panned state=\(recognizer.state.rawValue)") }
+        if recognizer.state != .changed { StripProbe.diag("panned state=\(recognizer.state.rawValue) dx=\(Int(recognizer.translation(in: anchor).x)) v=\(Int(recognizer.velocity(in: anchor).x))") }
         switch recognizer.state {
         case .began, .changed:
             handlers.changed(translation)
