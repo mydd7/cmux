@@ -61,7 +61,7 @@ struct WorkspaceComposeButton: View, Equatable {
     @State private var fades = ComposeFades()
     /// The row open in place to its choices (a folder, an agent, a Mac), if any.
     @State private var expanded: ComposeSection?
-    /// The options' natural height at the panel's width, measured: the panel grows to it.
+    /// The options' natural height at the panel's width, measured: past the panel's tallest they scroll.
     @State private var optionsHeight: CGFloat = 0
     @State private var openingFolder = false
     @State private var folderText = ""
@@ -173,14 +173,11 @@ struct WorkspaceComposeButton: View, Equatable {
     private func morph(panelWidth: CGFloat, maxPanelHeight: CGFloat) -> some View {
         let open = isOpen
         let optionsRoom = max(maxPanelHeight - Self.pillHeight - 2 * Self.pillInset, 0)
-        let shownOptionsHeight = min(optionsHeight, optionsRoom)
-        let panelHeight = shownOptionsHeight + Self.pillHeight + 2 * Self.pillInset
         let shape = RoundedRectangle(cornerRadius: open ? Self.panelRadius : Self.size / 2, style: .continuous)
         return ZStack(alignment: .bottomTrailing) {
-            optionsList(scrolls: optionsHeight > optionsRoom, height: shownOptionsHeight)
+            optionsList(scrolls: optionsHeight > optionsRoom, room: optionsRoom)
                 .frame(width: panelWidth)
                 .padding(.bottom, Self.pillHeight + 2 * Self.pillInset)
-                .frame(width: panelWidth, height: panelHeight, alignment: .bottom)
                 .scaleEffect(open ? 1 : 0.4, anchor: .bottomTrailing)
                 .blur(radius: open ? 0 : 10)
                 .opacity(open ? 1 : 0)
@@ -193,7 +190,9 @@ struct WorkspaceComposeButton: View, Equatable {
                 // VoiceOver's focus and activation land mid-panel, on another option.
                 .accessibilityElement(children: .contain)
         }
-        .frame(width: open ? panelWidth : Self.size, height: open ? panelHeight : Self.size, alignment: .bottomTrailing)
+        // Open, the panel is as tall as its options and pill lay out, in the same pass as a row that
+        // opens or closes in it, so the panel and the rows move on one animation.
+        .frame(width: open ? panelWidth : Self.size, height: open ? nil : Self.size, alignment: .bottomTrailing)
         .clipShape(shape)
         .cmuxMobileGlassEffect(.regular.interactive(!open), in: shape)
         // Its touch area is its shape, said outright: on iOS 26.5 the dimmed pill (its opacity below)
@@ -254,9 +253,9 @@ struct WorkspaceComposeButton: View, Equatable {
             : "Creates a workspace with a terminal on \(displayName(mac))"
     }
 
-    /// The options at their natural height, measured so the panel grows to it; past its tallest (a
-    /// row opened in place, a short screen, Accessibility sizes) they scroll, with no indicator (Aziz,
-    /// 2026-12-10: "ideally no scroll knob"), and a row that opens scrolls up to show its choices.
+    /// The options at their natural height, up to the panel's tallest; past that (a row opened in
+    /// place, a short screen, Accessibility sizes) they scroll, with no indicator (Aziz, 2026-12-10:
+    /// "ideally no scroll knob"), and a row that opens scrolls up to show its choices.
     ///
     /// Always one scroll view, scrolling or not. It used to be the bare stack until the options passed
     /// the panel's tallest and a scroll view after, two views: opening Open Recent crossed that line
@@ -264,36 +263,36 @@ struct WorkspaceComposeButton: View, Equatable {
     /// copy in the scroll view (pinned to its top) in, then scrolled that copy up. For a moment the
     /// panel showed two halves of its options, one sliding up (Aziz, 2026-12-17); closing the row
     /// crossed back the same way.
-    private func optionsList(scrolls: Bool, height: CGFloat) -> some View {
+    ///
+    /// Its height comes from layout (`ComposeOptionsHeight`), not from a measured height set a frame
+    /// later. A measured height grew the panel in a second transaction after the one that opened the
+    /// row, so the rows inside moved on one animation and the scroll view around them on another, and
+    /// each row's icon and words came apart (Aziz, 2026-12-19: "the rows bounce and separate from their
+    /// icons").
+    private func optionsList(scrolls: Bool, room: CGFloat) -> some View {
         #if DEBUG
         WorkspaceComposeProbe.scrolled = WorkspaceComposeProbe.scrolled || scrolls
         #endif
         return ScrollViewReader { reader in
-            ScrollView {
-                optionsStack
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                        // A row opening in place grows the panel with it; the first measure (closed) lands at once.
-                        if isOpen {
-                            withAnimation(Self.openAnimation.unlessReduceMotion) { optionsHeight = height }
-                        } else {
-                            optionsHeight = height
-                        }
-                    }
-                    #if DEBUG
-                    .onAppear { WorkspaceComposeProbe.optionsAppeared += 1 }
-                    #endif
+            ComposeOptionsHeight(tallest: room) {
+                ScrollView {
+                    optionsStack
+                        // What the options need, to know whether they scroll; nothing animates on it.
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { optionsHeight = $0 }
+                        #if DEBUG
+                        .onAppear { WorkspaceComposeProbe.optionsAppeared += 1 }
+                        #endif
+                }
+                .scrollIndicators(.hidden)
+                .scrollBounceBehavior(.basedOnSize)
+                // Until the options pass the panel's tallest there is nothing to scroll.
+                .scrollDisabled(!scrolls)
             }
-            .scrollIndicators(.hidden)
-            .scrollBounceBehavior(.basedOnSize)
-            // Until the options pass the panel's tallest there is nothing to scroll, the frame of a
-            // row opening in place before the panel has grown to it included.
-            .scrollDisabled(!scrolls)
-            .frame(height: height)
-            // A row that opened scrolls up to show its choices, once its height is known and only
-            // when the options scroll; otherwise the panel grows to show them.
-            .onChange(of: optionsHeight) {
-                guard scrolls, let section = expanded else { return }
-                withAnimation(Self.openAnimation.unlessReduceMotion) { reader.scrollTo(section, anchor: .top) }
+            // A row that opened scrolls up to show its choices, on the row's own animation. Where the
+            // options fit, the scroll view has nowhere to go and stays put.
+            .onChange(of: expanded) { _, section in
+                guard let section else { return }
+                withAnimation(Self.disclosureAnimation.unlessReduceMotion) { reader.scrollTo(section, anchor: .top) }
             }
         }
     }
@@ -465,16 +464,21 @@ struct WorkspaceComposeButton: View, Equatable {
         }
     }
 
-    /// A row's choices come in under it: they fade and drop from the row as the panel grows to them.
+    /// A row's choices fade in where they will sit, as the rows under them slide down to make room.
     /// Closing, they fade out in about five frames: the rows under them slide up over the room they
     /// leave, and a slower fade drew those rows over the choices' words.
     private static let expandTransition = AnyTransition.asymmetric(
-        insertion: .opacity.combined(with: .offset(y: -8)),
+        insertion: .opacity,
         removal: .opacity.animation(.easeOut(duration: 0.08))
     )
 
+    /// A row opening or closing in place: one critically damped curve (no overshoot, so no row
+    /// passes where it stops and comes back), set once for the whole change. The panel's own morph
+    /// keeps its spring.
+    static let disclosureAnimation = Animation.smooth(duration: 0.3)
+
     private func toggle(_ section: ComposeSection) {
-        withAnimation(Self.openAnimation.unlessReduceMotion) { expanded = expanded == section ? nil : section }
+        withAnimation(Self.disclosureAnimation.unlessReduceMotion) { expanded = expanded == section ? nil : section }
     }
 
     // MARK: Actions
@@ -524,6 +528,24 @@ struct WorkspaceComposeButton: View, Equatable {
 
     static func folderName(_ directory: String) -> String {
         directory == "~" ? "Home" : (directory as NSString).lastPathComponent
+    }
+}
+
+/// The compose panel's options at their natural height, never past `tallest`: the scroll view in
+/// it is offered the options' own height, so the panel sizes to them in the same layout pass as
+/// a row opening or closing, not a frame later.
+struct ComposeOptionsHeight: Layout {
+    let tallest: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let options = subviews.first else { return .zero }
+        let natural = options.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        return CGSize(width: proposal.width ?? natural.width, height: min(natural.height, tallest))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, anchor: .topLeading,
+                              proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
     }
 }
 
