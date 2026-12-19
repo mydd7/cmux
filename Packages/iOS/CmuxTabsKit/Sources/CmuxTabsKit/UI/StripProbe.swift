@@ -22,6 +22,13 @@ final class StripProbe {
     static let shared: StripProbe? = ProcessInfo.processInfo.arguments.contains("-cmux-strip-probe") ? StripProbe() : nil
 
     private(set) var text = "{}"
+    /// TEMP T122 diagnosis: the page swipe's decisions.
+    private(set) var decisions: [String] = []
+    static func diag(_ line: String) {
+        guard let shared else { return }
+        shared.decisions.append(line)
+        if shared.decisions.count > 30 { shared.decisions.removeFirst(shared.decisions.count - 30) }
+    }
     /// The tab on screen while the New Tab chip's menu shows (the strip sets it as it lands there).
     @ObservationIgnored var keptID: String?
     @ObservationIgnored private var log = StripLandingLog()
@@ -74,6 +81,7 @@ struct StripProbeLabel: View {
                 .allowsHitTesting(false)
                 .accessibilityIdentifier("tabs.strip.probe")
                 .accessibilityLabel(probe.text)
+                .accessibilityValue(probe.decisions.joined(separator: " | "))
         }
     }
 }

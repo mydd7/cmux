@@ -116,7 +116,10 @@ final class ContentPager: NSObject, UIGestureRecognizerDelegate {
     func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         guard recognizer === pan, let anchor, anchor.window != nil else { return false }
         let point = touch.location(in: anchor)
-        guard anchor.bounds.contains(point), !Self.editsText(touch.view), handlers.allows(point, touch) else { return false }
+        let inside = anchor.bounds.contains(point), edits = Self.editsText(touch.view)
+        let allowed = inside && !edits && handlers.allows(point, touch)
+        StripProbe.diag("recv y=\(Int(point.y)) view=\(touch.view.map { String(describing: type(of: $0)) } ?? "-") inside=\(inside) edits=\(edits) allowed=\(allowed)")
+        guard allowed else { return false }
         trackedTouch = touch
         touchedView = touch.view
         touchDownTime = touch.timestamp
@@ -127,14 +130,17 @@ final class ContentPager: NSObject, UIGestureRecognizerDelegate {
         guard recognizer === pan, let anchor else { return true }
         let moved = pan.translation(in: anchor)
         let motion = moved == .zero ? pan.velocity(in: anchor) : moved
+        StripProbe.diag("begin? motion=\(Int(motion.x)),\(Int(motion.y))")
         guard ContentPaging.isSideways(dx: motion.x, dy: motion.y) else { return false }
         // Measured between the touch's own events (its timestamp is its latest move's), not on the
         // clock now: a main thread that fell behind would otherwise make a quick swipe a press.
         if let down = touchDownTime,
            ContentPaging.wasPress(held: (trackedTouch?.timestamp ?? ProcessInfo.processInfo.systemUptime) - down) { return false }
         // A scroll view under the finger that can still scroll this way keeps the drag.
-        if Self.scrollerKeeps(from: touchedView, upTo: pan.view, translation: motion.x) { return false }
-        return handlers.canBegin()
+        if Self.scrollerKeeps(from: touchedView, upTo: pan.view, translation: motion.x) { StripProbe.diag("scrollerKeeps"); return false }
+        let can = handlers.canBegin()
+        StripProbe.diag("canBegin=\(can)")
+        return can
     }
 
     /// A horizontal scroll view under the finger (one that overflows, or bounces sideways) waits
@@ -155,7 +161,9 @@ final class ContentPager: NSObject, UIGestureRecognizerDelegate {
         guard recognizer === pan, other !== pan, other is UIPanGestureRecognizer, other.isEnabled, let view = other.view else { return false }
         if let scroll = view as? UIScrollView, scroll.panGestureRecognizer === other { return false }
         guard !String(reflecting: type(of: other)).hasPrefix("SwiftUI.") else { return false }
-        return Self.isAncestor(view, of: touchedView, below: pan.view)
+        let waits = Self.isAncestor(view, of: touchedView, below: pan.view)
+        if waits { StripProbe.diag("waitsFor \(String(reflecting: type(of: other))) name=\(other.name ?? "-") on \(type(of: view)) state=\(other.state.rawValue)") }
+        return waits
     }
 
     // MARK: Moves
@@ -163,6 +171,7 @@ final class ContentPager: NSObject, UIGestureRecognizerDelegate {
     @objc private func panned(_ recognizer: UIPanGestureRecognizer) {
         guard let anchor else { return }
         let translation = recognizer.translation(in: anchor).x
+        if recognizer.state != .changed { StripProbe.diag("panned state=\(recognizer.state.rawValue)") }
         switch recognizer.state {
         case .began, .changed:
             handlers.changed(translation)
